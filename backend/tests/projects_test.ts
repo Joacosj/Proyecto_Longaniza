@@ -72,6 +72,25 @@ Deno.test("A2: proyectos y permisos", async (t) => {
       assert.ok(fields.initialIdea);
     });
 
+    await t.step(
+      "acepta una especificación larga como idea (hasta 150.000 caracteres)",
+      async () => {
+        // Usuario propio: no altera los conteos de proyectos de los demás pasos.
+        const dana = new TestClient(app);
+        await dana.register("dana@example.com", "Dana");
+        const larga = "# Especificación\n\n" + "Regla de negocio del caso. ".repeat(3700); // ~100k
+        const ok = await dana.post("/api/projects", { name: "Caso largo", initialIdea: larga });
+        assert.equal(ok.status, 201);
+        assert.equal((await ok.json()).project.initialIdea, larga.trim());
+
+        const demasiado = await dana.post("/api/projects", {
+          name: "Excede",
+          initialIdea: "x".repeat(150_001),
+        });
+        assert.equal(demasiado.status, 422);
+      },
+    );
+
     await t.step("el listado solo muestra los proyectos propios", async () => {
       await createProject(beto, "Proyecto de Beto");
 

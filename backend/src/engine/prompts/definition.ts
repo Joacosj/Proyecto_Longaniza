@@ -42,6 +42,9 @@ arquitectura, y que finalmente leerá otra IA para implementar el producto sin p
   identifican, quién ve qué datos y el alcance del MVP. Los detalles de cada pantalla o campo
   vienen después.
 - No repitas preguntas ya respondidas ni ya abiertas (vienen en el contexto). Usa las respuestas.
+- Si la idea inicial ya es un documento detallado (requisitos, reglas, casos de uso, límites),
+  toma lo que fija como decisiones confirmadas: no preguntes lo que ya responde y llévalo
+  completo a la definición. Pregunta solo lo que quede abierto o se contradiga.
 - No inventes datos importantes para completar la definición. Si algo no se ha dicho y afecta
   el diseño, pregúntalo.
 - Si una respuesta contradice algo dicho antes, señálalo y pregunta cuál vale.

@@ -123,3 +123,13 @@ Deno.test("las pantallas indican su ruta y el recorrido no duplica puntos", () =
   assert.match(productSpec, /- \*\*Ruta:\*\* `\/app\/login`/);
   assert.doesNotMatch(productSpec, /\.\./);
 });
+
+Deno.test("una idea corta se cita; una especificación larga no se copia en el documento", () => {
+  const corta = renderDocuments(ejemplo()).productSpec;
+  assert.ok(corta.includes(`**Idea original:** ${ejemplo().initialIdea}`));
+
+  const larga = "# Aplicación de salud familiar\n\n" + "Regla del caso. ".repeat(6000);
+  const spec = renderDocuments({ ...ejemplo(), initialIdea: larga }).productSpec;
+  assert.ok(!spec.includes("Regla del caso. Regla del caso."));
+  assert.match(spec, /documento de [\d.]+ caracteres \("Aplicación de salud familiar"\)/);
+});

@@ -74,7 +74,7 @@ function productSpec(
     "",
     "## 1. Problema",
     "",
-    `**Idea original:** ${p.initialIdea}`,
+    ideaLine(p.initialIdea),
     "",
     `**Problema:** ${def.problem.statement}`,
     "",
@@ -596,4 +596,20 @@ function mermaidId(s: string): string {
 
 function quote(s: string): string {
   return s.replace(/"/g, "'");
+}
+
+/** Idea más larga que esto no se copia entera en el documento: ya quedó en la definición. */
+export const MAX_IDEA_IN_DOC = 1500;
+
+/**
+ * Línea de la idea original. Una idea corta se cita tal cual; una especificación larga cargada
+ * como idea no se repite (alargaría el documento sin aportar): su contenido está en la definición.
+ */
+export function ideaLine(idea: string): string {
+  const text = idea.trim();
+  if (text.length <= MAX_IDEA_IN_DOC) return `**Idea original:** ${text}`;
+  const title = text.match(/^#\s+(.+)$/m)?.[1]?.trim();
+  return `**Idea original:** documento de ${text.length.toLocaleString("es-CL")} caracteres` +
+    `${title ? ` ("${title}")` : ""} entregado al crear el proyecto. Su contenido está ` +
+    "incorporado en las secciones de esta especificación.";
 }
