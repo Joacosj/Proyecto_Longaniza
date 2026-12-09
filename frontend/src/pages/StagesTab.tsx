@@ -118,13 +118,20 @@ function StageView(
   const agentName = STAGE_AGENT_NAME[kind as Exclude<StageKind, "review">];
   // Si se generó y el usuario cambió de página, el agente siguió trabajando en el servidor:
   // al volver se muestra que sigue y, cuando termina, se carga su propuesta.
-  const job = useAgentJob(project.id, `stage:${kind}`, () => {
+  const job = useAgentJob(project.id, `stage:${kind}`, (outcome) => {
     loaded.reload();
     onSaved();
-    setNotice({
-      kind: "ok",
-      text: `El ${agentName} terminó. Revisa la propuesta y el panel de Preguntas antes de aprobar.`,
-    });
+    setNotice(
+      outcome && !outcome.ok
+        ? {
+          kind: "error",
+          text: `El ${agentName} no pudo generar la etapa: ${outcome.message ?? "error desconocido"}`,
+        }
+        : {
+          kind: "ok",
+          text: `El ${agentName} terminó. Revisa la propuesta y el panel de Preguntas antes de aprobar.`,
+        },
+    );
   });
   const generating = busy === "generate" || !!job;
 

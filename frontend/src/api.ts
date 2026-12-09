@@ -149,7 +149,8 @@ export const client = {
   },
 
   agents: {
-    status: (id: string) => api<{ agents: AgentStatus[] }>(`${p(id)}/agents`),
+    status: (id: string) =>
+      api<{ agents: AgentStatus[]; recent?: import("./agentJobs").AgentOutcome[] }>(`${p(id)}/agents`),
     semanticAudit: (id: string) =>
       api<{ found: number; added: number; inconsistencies: Inconsistency[] }>(
         `${p(id)}/semantic-audit`,

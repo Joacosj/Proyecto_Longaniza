@@ -22,13 +22,14 @@ export function ScreenPreview(
   },
 ) {
   const [localBusy, setBusy] = useState(false);
-  const job = useAgentJob(projectId, `preview:${screenId}`, () => {
-    onRefresh();
-    setView("design");
-  });
-  const busy = localBusy || !!job;
   const [error, setError] = useState<unknown>(null);
   const [view, setView] = useState<"wire" | "design">(initial ? "design" : "wire");
+  const job = useAgentJob(projectId, `preview:${screenId}`, (outcome) => {
+    onRefresh();
+    if (outcome && !outcome.ok) setError(new Error(outcome.message ?? "No se pudo dibujar."));
+    else setView("design");
+  });
+  const busy = localBusy || !!job;
 
   async function design() {
     setBusy(true);

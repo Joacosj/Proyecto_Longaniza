@@ -21,6 +21,36 @@ export interface AgentRun {
 
 const running = new Map<string, Map<string, AgentRun>>();
 
+/** Cómo terminó un trabajo con target: la interfaz lo muestra si el usuario estaba en otra página. */
+export interface AgentOutcome {
+  target: string;
+  ok: boolean;
+  /** Mensaje del error (ya pensado para el usuario), si falló. */
+  message?: string;
+  finishedAt: string;
+}
+
+/** Se recuerda el resultado de cada target por un rato, para quien vuelva a la página. */
+const OUTCOME_TTL_MS = 15 * 60_000;
+const outcomes = new Map<string, Map<string, AgentOutcome>>();
+
+function rememberOutcome(projectId: string, outcome: AgentOutcome) {
+  const byTarget = outcomes.get(projectId) ?? new Map<string, AgentOutcome>();
+  outcomes.set(projectId, byTarget);
+  byTarget.set(outcome.target, outcome);
+}
+
+/** Resultados recientes (últimos 15 minutos) de los trabajos con target del proyecto. */
+export function recentOutcomes(projectId: string, now = Date.now()): AgentOutcome[] {
+  const byTarget = outcomes.get(projectId);
+  if (!byTarget) return [];
+  for (const [t, o] of byTarget) {
+    if (now - Date.parse(o.finishedAt) > OUTCOME_TTL_MS) byTarget.delete(t);
+  }
+  if (byTarget.size === 0) outcomes.delete(projectId);
+  return [...byTarget.values()];
+}
+
 /**
  * Ejecuta `fn` marcando al agente como trabajando en el proyecto mientras dura. El trabajo
  * sigue aunque el usuario cierre o cambie la página: el resultado se guarda igual.
@@ -36,7 +66,26 @@ export async function runAgent<T>(
   running.set(projectId, runs);
   runs.set(key, { ...run, startedAt: new Date().toISOString() });
   try {
-    return await fn();
+    const result = await fn();
+    if (run.target) {
+      rememberOutcome(projectId, {
+        target: run.target,
+        ok: true,
+        finishedAt: new Date().toISOString(),
+      });
+    }
+    return result;
+  } catch (err) {
+    if (run.target) {
+      rememberOutcome(projectId, {
+        target: run.target,
+        ok: false,
+        // Los errores esperados (ApiError) ya traen un mensaje para el usuario; el resto no se expone.
+        message: err instanceof ApiError ? err.message : "Error interno al trabajar con la IA.",
+        finishedAt: new Date().toISOString(),
+      });
+    }
+    throw err;
   } finally {
     runs.delete(key);
     if (runs.size === 0) running.delete(projectId);

@@ -21,14 +21,25 @@ export function ReviewTab({ project, onProjectChange }: { project: Project; onPr
   const [blockedBy, setBlockedBy] = useState<Pending | null>(null);
   const canEdit = project.role !== "viewer";
   // Si el auditor o el revisor siguieron trabajando mientras el usuario estaba en otra página.
-  const auditJob = useAgentJob(project.id, "audit", () => {
+  const auditJob = useAgentJob(project.id, "audit", (outcome) => {
     reload();
-    setNotice({ kind: "info", text: "El Auditor semántico terminó: revisa la lista de inconsistencias." });
+    setNotice(
+      outcome && !outcome.ok
+        ? { kind: "error", text: `El Auditor semántico falló: ${outcome.message ?? "error desconocido"}` }
+        : { kind: "info", text: "El Auditor semántico terminó: revisa la lista de inconsistencias." },
+    );
   });
-  const reviewJob = useAgentJob(project.id, "external-review", () => {
+  const reviewJob = useAgentJob(project.id, "external-review", (outcome) => {
     reload();
     onProjectChange();
-    setNotice({ kind: "info", text: "El Revisor externo terminó: sus preguntas están en el panel Preguntas de cada etapa." });
+    setNotice(
+      outcome && !outcome.ok
+        ? { kind: "error", text: `El Revisor externo falló: ${outcome.message ?? "error desconocido"}` }
+        : {
+          kind: "info",
+          text: "El Revisor externo terminó: sus preguntas están en el panel Preguntas de cada etapa.",
+        },
+    );
   });
   const auditing = busy === "audit" || !!auditJob;
   const reviewing = busy === "external" || !!reviewJob;

@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { runAgent, runningAgents } from "../agents/tracker.ts";
+import { recentOutcomes, runAgent, runningAgents } from "../agents/tracker.ts";
 import { type ProjectEnv, requireProjectRole } from "../auth/roles.ts";
 import { type AuthEnv, requireUser } from "../auth/session.ts";
 import { AGENTS } from "../engine/agents.ts";
@@ -34,6 +34,7 @@ export function registerAgentRoutes(r: Hono<ProjectEnv>, deps: StageDeps) {
         working: running.filter((run) => run.agent === a.id),
         lastAction: last.get(a.id) ?? null,
       })),
+      recent: recentOutcomes(projectId),
     });
   });
 
