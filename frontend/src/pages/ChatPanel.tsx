@@ -24,9 +24,10 @@ export function ChatPanel(
   const endRef = useRef<HTMLDivElement>(null);
   const canWrite = project.role !== "viewer";
   // La respuesta pudo llegar mientras el usuario estaba en otra página: se recarga al terminar.
-  const job = useAgentJob(project.id, `chat:${kind}`, () => {
+  const job = useAgentJob(project.id, `chat:${kind}`, (outcome) => {
     reload();
     onNewQuestions();
+    if (outcome && !outcome.ok) setSendError(new Error(outcome.message ?? "La IA no pudo responder."));
   });
   const waiting = busy || !!job;
 
