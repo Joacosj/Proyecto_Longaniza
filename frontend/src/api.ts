@@ -180,7 +180,10 @@ export const client = {
     applyResolution: (
       id: string,
       incId: string,
-      body: { stage: StageKind; version: number; artifact: Record<string, unknown>; summary: string },
+      body: {
+        changes: { stage: StageKind; version: number; artifact: Record<string, unknown> }[];
+        summary: string;
+      },
     ) =>
       api<{ autoResolved: number; inconsistencies: Inconsistency[] }>(
         `${p(id)}/inconsistencies/${incId}/resolution/apply`,
