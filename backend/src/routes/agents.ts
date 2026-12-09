@@ -56,21 +56,22 @@ export function registerAgentRoutes(r: Hono<ProjectEnv>, deps: StageDeps) {
       },
       () => deps.engine.auditSemantics(context),
     );
-    const added = await inTransaction(deps.sql, async (tx) => {
-      const n = await inconsistenciesRepo(tx).addAuditorFindings(projectId, found);
+    const { added, cleared } = await inTransaction(deps.sql, async (tx) => {
+      const n = await inconsistenciesRepo(tx).replaceAuditorFindings(projectId, found, user.id);
       await auditRepo(tx).log({
         projectId,
         userId: user.id,
         action: "agent.audited",
         entityType: "project",
         entityId: projectId,
-        detail: { agent: "auditor", found: found.length, added: n },
+        detail: { agent: "auditor", found: found.length, added: n.added, cleared: n.cleared },
       });
       return n;
     });
     return c.json({
       found: found.length,
       added,
+      cleared,
       inconsistencies: await inconsistenciesRepo(deps.sql).list(projectId, "open"),
     });
   });
