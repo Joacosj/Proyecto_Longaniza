@@ -192,7 +192,7 @@ export interface ResolutionStage {
 }
 
 export type Resolution =
-  | { kind: "fix"; summary: string; stages: ResolutionStage[] }
+  | { kind: "fix"; summary: string; stages: ResolutionStage[]; inconsistencyIds?: string[] }
   | { kind: "manual"; stage: StageKind | null; explanation: string };
 
 export type AgentId =

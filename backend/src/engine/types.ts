@@ -94,6 +94,23 @@ export interface Engine {
     | { kind: "manual"; stage: StageKind | null; explanation: string }
   >;
 
+  /** Igual que resolveInconsistency, pero cierra varias inconsistencias en una sola corrección. */
+  resolveInconsistencies(input: {
+    context: ProjectContext;
+    inconsistencies: Inconsistency[];
+  }): Promise<
+    | {
+      kind: "fix";
+      /** Etapas que cambian (una o varias), cada una con su artefacto completo ya validado. */
+      changes: {
+        stage: Exclude<GeneratableStage, "definition">;
+        artifact: ArtifactByStage[Exclude<GeneratableStage, "definition">];
+      }[];
+      summary: string;
+    }
+    | { kind: "manual"; stage: StageKind | null; explanation: string }
+  >;
+
   /** Auditor semántico: problemas de significado que el validador en código no ve. */
   auditSemantics(context: ProjectContext): Promise<Inconsistency[]>;
 

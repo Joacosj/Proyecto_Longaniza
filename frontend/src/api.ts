@@ -175,6 +175,23 @@ export const client = {
         `${p(id)}/inconsistencies/${incId}`,
         json("PATCH", { status: "resolved" }),
       ),
+    aiResolveBatch: (id: string, ids: string[]) =>
+      api<{ resolution: Resolution }>(
+        `${p(id)}/inconsistencies/resolution-batch`,
+        json("POST", { ids }),
+      ),
+    applyResolutionBatch: (
+      id: string,
+      body: {
+        ids: string[];
+        changes: { stage: StageKind; version: number; artifact: Record<string, unknown> }[];
+        summary: string;
+      },
+    ) =>
+      api<{ autoResolved: number; inconsistencies: Inconsistency[] }>(
+        `${p(id)}/inconsistencies/resolution-batch/apply`,
+        json("POST", body),
+      ),
     aiResolve: (id: string, incId: string) =>
       api<{ resolution: Resolution }>(`${p(id)}/inconsistencies/${incId}/resolution`, json("POST")),
     applyResolution: (
