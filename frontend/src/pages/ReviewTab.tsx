@@ -79,9 +79,10 @@ export function ReviewTab({ project, onProjectChange }: { project: Project; onPr
         const out = await client.agents.semanticAudit(project.id);
         setNotice({
           kind: "info",
-          text: out.found === 0
+          text: (out.found === 0
             ? "El Auditor semántico no encontró problemas de significado entre etapas."
-            : `El Auditor semántico encontró ${out.found} problema(s); ${out.added} nuevo(s) en la lista de inconsistencias.`,
+            : `El Auditor semántico encontró ${out.found} problema(s); la lista muestra solo los de esta auditoría.`) +
+            (out.cleared ? ` Se cerraron ${out.cleared} advertencia(s) de auditorías anteriores.` : ""),
         });
       } else {
         const out = await client.agents.externalReview(project.id);

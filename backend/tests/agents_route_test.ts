@@ -1,19 +1,20 @@
 import assert from "node:assert/strict";
 import { createFakeEngine } from "../src/engine/fake.ts";
-import type { Engine } from "../src/engine/types.ts";
+import type { Engine, Inconsistency } from "../src/engine/types.ts";
 import { buildApp, joinProject, TestClient } from "./helpers/app.ts";
 import { createTestDb } from "./helpers/db.ts";
 
 Deno.test("agentes: estado, auditor, revisor externo y vistas previas", async (t) => {
   const db = await createTestDb();
+  // El auditor puede devolver hallazgos distintos en cada corrida (la IA los reformula).
+  let auditResult: Inconsistency[] = [{
+    stages: ["backend"],
+    description: "[Auditor] RULE-2 sin aplicar en EP-2",
+    severity: "warning",
+  }];
   const engine: Engine = {
     ...createFakeEngine(),
-    auditSemantics: () =>
-      Promise.resolve([{
-        stages: ["backend"],
-        description: "[Auditor] RULE-2 sin aplicar en EP-2",
-        severity: "warning",
-      }]),
+    auditSemantics: () => Promise.resolve(auditResult),
     reviewDocuments: () =>
       Promise.resolve([{
         stage: "backend",
@@ -58,6 +59,32 @@ Deno.test("agentes: estado, auditor, revisor externo y vistas previas", async (t
         assert.ok(open.some((i: { source: string }) => i.source === "auditor"));
         const again = await (await ana.post(`${base}/semantic-audit`)).json();
         assert.equal(again.added, 0, "no duplica hallazgos abiertos");
+        assert.equal(again.cleared, 0);
+
+        // Nueva auditoría con otros hallazgos: reemplaza a la anterior en vez de acumular.
+        auditResult = [
+          {
+            stages: ["backend"],
+            description: "[Auditor] EP-2 no valida el rol",
+            severity: "warning",
+          },
+          {
+            stages: ["frontend"],
+            description: "[Auditor] SCR-1 no muestra RULE-1",
+            severity: "warning",
+          },
+        ];
+        const third = await (await ana.post(`${base}/semantic-audit`)).json();
+        assert.equal(third.added, 2);
+        assert.equal(third.cleared, 1);
+        const auditorOpen = (await (await ana.get(`${base}/review`)).json()).inconsistencies
+          .filter((i: { source: string }) => i.source === "auditor")
+          .map((i: { description: string }) => i.description)
+          .sort();
+        assert.deepEqual(auditorOpen, [
+          "[Auditor] EP-2 no valida el rol",
+          "[Auditor] SCR-1 no muestra RULE-1",
+        ]);
       },
     );
 

@@ -101,10 +101,27 @@ export function inconsistenciesRepo(sql: Sql) {
     },
 
     /** Agrega hallazgos del Auditor semántico, sin repetir los que ya están abiertos. */
-    async addAuditorFindings(projectId: string, found: Found[]): Promise<number> {
-      const open = new Set(
-        (await this.list(projectId, "open")).filter((i) => i.source === "auditor").map(keyOf),
+    /**
+     * Reemplaza los hallazgos del auditor por los de la última auditoría: los abiertos que no
+     * vuelven a aparecer se cierran (quedan como historial) y solo se agregan los nuevos. Así
+     * auditar varias veces no acumula advertencias reformuladas por la IA.
+     */
+    async replaceAuditorFindings(
+      projectId: string,
+      found: Found[],
+      userId: string,
+    ): Promise<{ added: number; cleared: number }> {
+      const openAuditor = (await this.list(projectId, "open")).filter((i) =>
+        i.source === "auditor"
       );
+      const now = new Set(found.map(keyOf));
+      const stale = openAuditor.filter((i) => !now.has(keyOf(i))).map((i) => i.id);
+      if (stale.length) {
+        await sql`
+          UPDATE inconsistencies SET status = 'resolved', resolved_by = ${userId}, resolved_at = now()
+          WHERE id IN ${sql(stale)}`;
+      }
+      const open = new Set(openAuditor.map(keyOf));
       const fresh = found.filter((f) => !open.has(keyOf(f)));
       if (fresh.length) {
         const rows = fresh.map((f) => ({
@@ -119,7 +136,7 @@ export function inconsistenciesRepo(sql: Sql) {
           sql(rows, "project_id", "stages", "description", "severity", "source")
         }`;
       }
-      return fresh.length;
+      return { added: fresh.length, cleared: stale.length };
     },
 
     async resolve(id: string, userId: string) {
