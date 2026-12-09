@@ -9,6 +9,8 @@ import {
   type Project,
   type Resolution,
   STAGE_LABEL,
+  STAGE_ORDER,
+  type StageKind,
 } from "../types";
 import { errorText, formatDate, Loading, Notice, useLoad } from "../ui";
 
@@ -213,23 +215,40 @@ export function ReviewTab({ project, onProjectChange }: { project: Project; onPr
         {data.inconsistencies.length === 0
           ? <p className="muted">No hay inconsistencias abiertas. Usa “Revisar consistencia” después de cambiar etapas.</p>
           : (
-            <ul className="inconsistencies">
-              {data.inconsistencies.map((i) => (
-                <InconsistencyItem
-                  key={i.id}
-                  project={project}
-                  inc={i}
-                  canEdit={canEdit}
-                  onMarkResolved={() => resolve(i.id)}
-                  onApplied={async (text) => {
-                    setNotice({ kind: "ok", text });
-                    setBlockedBy(null);
-                    await reload();
-                    onProjectChange();
-                  }}
-                />
-              ))}
-            </ul>
+            <div className="inc-groups">
+              {groupByStage(data.inconsistencies).map(([stage, items]) => {
+                const onApplied = async (text: string) => {
+                  setNotice({ kind: "ok", text });
+                  setBlockedBy(null);
+                  await reload();
+                  onProjectChange();
+                };
+                return (
+                  <section key={stage} className="inc-group" aria-labelledby={`inc-${stage}`}>
+                    <header className="inc-group-head">
+                      <h3 id={`inc-${stage}`}>
+                        {STAGE_LABEL[stage]} <span className="chip">{items.length}</span>
+                      </h3>
+                    </header>
+                    {canEdit && stage !== "definition" && items.length > 1 && (
+                      <BatchFix project={project} items={items} onApplied={onApplied} />
+                    )}
+                    <ul className="inconsistencies">
+                      {items.map((i) => (
+                        <InconsistencyItem
+                          key={i.id}
+                          project={project}
+                          inc={i}
+                          canEdit={canEdit}
+                          onMarkResolved={() => resolve(i.id)}
+                          onApplied={onApplied}
+                        />
+                      ))}
+                    </ul>
+                  </section>
+                );
+              })}
+            </div>
           )}
       </section>
 
@@ -307,19 +326,10 @@ function InconsistencyItem(
     setError(null);
     try {
       await client.review.applyResolution(project.id, inc.id, {
-        changes: proposal.stages.map((s) => ({
-          stage: s.stage,
-          version: s.baseVersion,
-          artifact: s.artifact,
-        })),
+        changes: changesOf(proposal),
         summary: proposal.summary,
       });
-      const names = listOf(proposal.stages.map((s) => STAGE_LABEL[s.stage]));
-      const approved = proposal.stages.some((s) => s.wasApproved);
-      await onApplied(
-        `Inconsistencia corregida en ${names}` +
-          (approved ? ". Lo que estaba aprobado queda aprobado por ti." : "."),
-      );
+      await onApplied(appliedMessage(proposal, 1));
     } catch (err) {
       setError(err);
       setBusy(null);
@@ -350,42 +360,14 @@ function InconsistencyItem(
       )}
       {error ? <Notice onClose={() => setError(null)}>{errorText(error)}</Notice> : null}
 
-      {proposal?.kind === "fix" && (() => {
-        const approved = proposal.stages.some((s) => s.wasApproved);
-        const names = listOf(proposal.stages.map((s) => STAGE_LABEL[s.stage]));
-        return (
-          <div className="resolution">
-            <p className="eyebrow">Corrección propuesta · {names}</p>
-            <p>{proposal.summary}</p>
-            {proposal.stages.map((s) => (
-              <div key={s.stage} className="resolution-stage">
-                <p className="resolution-stage-head">
-                  <strong>{STAGE_LABEL[s.stage]}</strong>
-                  {s.wasApproved && <span className="chip">aprobada · queda aprobada por ti</span>}
-                </p>
-                {s.changes.length > 0 && (
-                  <ul className="resolution-changes">
-                    {s.changes.map((c) => <li key={c}>{c}</li>)}
-                  </ul>
-                )}
-              </div>
-            ))}
-            <p className="muted small">
-              El validador confirmó que esto cierra la inconsistencia sin crear otras. Al aplicar se
-              guarda una versión nueva de {names}; las demás etapas no cambian ni pierden su
-              aprobación. Puedes volver atrás desde el historial de versiones de cada etapa.
-            </p>
-            <div className="row">
-              <button type="button" className="primary" onClick={apply} disabled={!!busy}>
-                {busy === "apply" ? "Aplicando…" : approved ? "Aplicar y aprobar" : "Aplicar"}
-              </button>
-              <button type="button" onClick={() => setProposal(null)} disabled={!!busy}>
-                Descartar
-              </button>
-            </div>
-          </div>
-        );
-      })()}
+      {proposal?.kind === "fix" && (
+        <ResolutionView
+          proposal={proposal}
+          busy={busy === "apply"}
+          onApply={apply}
+          onDiscard={() => setProposal(null)}
+        />
+      )}
       {proposal?.kind === "manual" && (
         <div className="resolution is-manual">
           <p className="eyebrow">
@@ -411,4 +393,151 @@ function InconsistencyItem(
 /** "A", "A y B", "A, B y C". */
 function listOf(items: string[]): string {
   return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} y ${items.at(-1)}`;
+}
+
+type FixProposal = Extract<Resolution, { kind: "fix" }>;
+
+const changesOf = (p: FixProposal) =>
+  p.stages.map((s) => ({ stage: s.stage, version: s.baseVersion, artifact: s.artifact }));
+
+function appliedMessage(p: FixProposal, count: number): string {
+  const names = listOf(p.stages.map((s) => STAGE_LABEL[s.stage]));
+  const approved = p.stages.some((s) => s.wasApproved);
+  return `${count === 1 ? "Inconsistencia corregida" : `${count} inconsistencias corregidas`} en ${names}` +
+    (approved ? ". Lo que estaba aprobado queda aprobado por ti." : ".");
+}
+
+/** Agrupa por la etapa más temprana involucrada (sin contar la definición), en orden de etapas. */
+function groupByStage(incs: Inconsistency[]): [StageKind, Inconsistency[]][] {
+  const groups = new Map<StageKind, Inconsistency[]>();
+  for (const inc of incs) {
+    const g = STAGE_ORDER.find((s) => s !== "definition" && inc.stages.includes(s)) ?? "definition";
+    groups.set(g, [...(groups.get(g) ?? []), inc]);
+  }
+  return STAGE_ORDER.filter((s) => groups.has(s)).map((s) => [s, groups.get(s)!]);
+}
+
+/** Propuesta del Resolvedor: cambios por etapa y botón para aplicarla. */
+function ResolutionView(
+  { proposal, busy, onApply, onDiscard }: {
+    proposal: FixProposal;
+    busy: boolean;
+    onApply: () => void;
+    onDiscard: () => void;
+  },
+) {
+  const approved = proposal.stages.some((s) => s.wasApproved);
+  const names = listOf(proposal.stages.map((s) => STAGE_LABEL[s.stage]));
+  return (
+    <div className="resolution">
+      <p className="eyebrow">Corrección propuesta · {names}</p>
+      <p>{proposal.summary}</p>
+      {proposal.stages.map((s) => (
+        <div key={s.stage} className="resolution-stage">
+          <p className="resolution-stage-head">
+            <strong>{STAGE_LABEL[s.stage]}</strong>
+            {s.wasApproved && <span className="chip">aprobada · queda aprobada por ti</span>}
+          </p>
+          {s.changes.length > 0 && (
+            <ul className="resolution-changes">
+              {s.changes.map((c) => <li key={c}>{c}</li>)}
+            </ul>
+          )}
+        </div>
+      ))}
+      <p className="muted small">
+        El validador confirmó que esto cierra {proposal.inconsistencyIds && proposal.inconsistencyIds.length > 1
+          ? `las ${proposal.inconsistencyIds.length} inconsistencias`
+          : "la inconsistencia"} sin crear otras. Al aplicar se guarda una versión nueva de {names};
+        las demás etapas no cambian ni pierden su aprobación. Puedes volver atrás desde el
+        historial de versiones de cada etapa.
+      </p>
+      <div className="row">
+        <button type="button" className="primary" onClick={onApply} disabled={busy}>
+          {busy ? "Aplicando…" : approved ? "Aplicar y aprobar" : "Aplicar"}
+        </button>
+        <button type="button" onClick={onDiscard} disabled={busy}>Descartar</button>
+      </div>
+    </div>
+  );
+}
+
+/** "Corregir todas": una sola propuesta para todas las inconsistencias de un grupo. */
+function BatchFix(
+  { project, items, onApplied }: {
+    project: Project;
+    items: Inconsistency[];
+    onApplied: (message: string) => Promise<void>;
+  },
+) {
+  const [busy, setBusy] = useState<null | "propose" | "apply">(null);
+  const [proposal, setProposal] = useState<Resolution | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const ids = items.map((i) => i.id);
+
+  async function propose() {
+    setBusy("propose");
+    setError(null);
+    setProposal(null);
+    try {
+      setProposal((await client.review.aiResolveBatch(project.id, ids)).resolution);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function apply() {
+    if (proposal?.kind !== "fix") return;
+    setBusy("apply");
+    setError(null);
+    try {
+      await client.review.applyResolutionBatch(project.id, {
+        ids: proposal.inconsistencyIds ?? ids,
+        changes: changesOf(proposal),
+        summary: proposal.summary,
+      });
+      await onApplied(appliedMessage(proposal, (proposal.inconsistencyIds ?? ids).length));
+    } catch (err) {
+      setError(err);
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="batch-fix">
+      {!proposal && (
+        <button type="button" className="primary" onClick={propose} disabled={!!busy}>
+          {busy === "propose" ? "Buscando la corrección…" : `⚙ Corregir todas (${items.length})`}
+        </button>
+      )}
+      {busy === "propose" && (
+        <p className="thinking" role="status">
+          el Resolvedor está preparando una sola corrección para las {items.length} inconsistencias
+        </p>
+      )}
+      {error ? (
+        <Notice onClose={() => setError(null)}>
+          {errorText(error)} Puedes intentarlo de nuevo o corregirlas una por una.
+        </Notice>
+      ) : null}
+      {proposal?.kind === "fix" && (
+        <ResolutionView
+          proposal={proposal}
+          busy={busy === "apply"}
+          onApply={apply}
+          onDiscard={() => setProposal(null)}
+        />
+      )}
+      {proposal?.kind === "manual" && (
+        <div className="resolution is-manual">
+          <p className="eyebrow">No se pueden corregir todas juntas</p>
+          <p>{proposal.explanation}</p>
+          <p className="muted small">Prueba corrigiéndolas una por una.</p>
+          <button type="button" className="link" onClick={() => setProposal(null)}>Cerrar</button>
+        </div>
+      )}
+    </div>
+  );
 }

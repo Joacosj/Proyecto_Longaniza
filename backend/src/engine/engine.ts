@@ -15,7 +15,7 @@ import { checkConsistency } from "./consistency.ts";
 import { converseDefinition, type JsonCompleter } from "./definition.ts";
 import { renderDocuments } from "./documents.ts";
 import { generateStage } from "./generate.ts";
-import { resolveInconsistency } from "./resolve.ts";
+import { resolveInconsistencies, resolveInconsistency } from "./resolve.ts";
 import { auditSemantics, reviewDocuments } from "./ia_revision.ts";
 import { designScreen } from "./visual.ts";
 import { completeJson, type LlmConfig, LlmError, loadLlmConfig } from "./llm.ts";
@@ -67,6 +67,8 @@ export function createEngine(complete: JsonCompleter): Engine {
 
     resolveInconsistency: (input) =>
       withFriendlyErrors(() => resolveInconsistency(complete, input)),
+    resolveInconsistencies: (input) =>
+      withFriendlyErrors(() => resolveInconsistencies(complete, input)),
     auditSemantics: (context) => withFriendlyErrors(() => auditSemantics(complete, context)),
     reviewDocuments: (context) => withFriendlyErrors(() => reviewDocuments(complete, context)),
     designScreen: (input) => withFriendlyErrors(() => designScreen(complete, input)),

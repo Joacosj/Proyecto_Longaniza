@@ -42,6 +42,12 @@ export function createFakeEngine(): Engine {
         stage: inconsistency.stages.at(-1) ?? null,
         explanation: "(motor falso) Resolver con IA necesita el motor real.",
       }),
+    resolveInconsistencies: ({ inconsistencies }) =>
+      Promise.resolve({
+        kind: "manual" as const,
+        stage: inconsistencies[0]?.stages.at(-1) ?? null,
+        explanation: "(motor falso) Resolver con IA necesita el motor real.",
+      }),
     auditSemantics: () => Promise.resolve([]),
     reviewDocuments: () => Promise.resolve([]),
     designScreen: ({ context, screenId }) => {

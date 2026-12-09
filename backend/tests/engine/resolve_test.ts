@@ -4,7 +4,13 @@ import { checkConsistency } from "../../src/engine/consistency.ts";
 import type { JsonCompleter } from "../../src/engine/definition.ts";
 import { ejemplo } from "../../src/engine/ejemplo.ts";
 import { generateStage } from "../../src/engine/generate.ts";
-import { describeChanges, resolveInconsistency, targetStage } from "../../src/engine/resolve.ts";
+import {
+  describeChanges,
+  groupStage,
+  resolveInconsistencies,
+  resolveInconsistency,
+  targetStage,
+} from "../../src/engine/resolve.ts";
 
 /** IA simulada con los mismos 3 intentos que completeJson. */
 function fakeAi(responses: unknown[]) {
@@ -194,4 +200,33 @@ Deno.test("describeChanges no marca cambios por el orden de las claves (jsonb)",
     endpoints: [{ method: "GET", id: "EP-1", path: "/a" }, { id: "EP-2", path: "/b" }],
   };
   assert.deepEqual(describeChanges(before, after), ["Agrega EP-2 en endpoints"]);
+});
+
+Deno.test("resolver en lote: una corrección cierra varias inconsistencias; si deja una, vuelve a la IA", async () => {
+  const ctx = ejemplo();
+  const ep2 = ctx.stages.backend!.endpoints.find((e) => e.id === "EP-2")!;
+  const ep5 = ctx.stages.backend!.endpoints.find((e) => e.id === "EP-5")!;
+  ctx.stages.backend!.endpoints = ctx.stages.backend!.endpoints.filter((e) =>
+    e.id !== "EP-2" && e.id !== "EP-5"
+  );
+  const incs = checkConsistency(ctx).filter((i) => / llama a EP-[25],/.test(i.description));
+  assert.equal(incs.length, 2);
+  assert.ok(incs.every((i) => groupStage(i) === "backend"), "se agrupan en Backend");
+
+  const ai = fakeAi([
+    { action: "fix", summary: "solo EP-2", edits: [{ stage: "backend", op: "upsert", item: ep2 }] },
+    {
+      action: "fix",
+      summary: "EP-2 y EP-5",
+      edits: [
+        { stage: "backend", op: "upsert", item: ep2 },
+        { stage: "backend", op: "upsert", item: ep5 },
+      ],
+    },
+  ]);
+  const out = await resolveInconsistencies(ai.complete, { context: ctx, inconsistencies: incs });
+  assert.match(ai.errors[0], /sigue presente/);
+  assert.match(ai.prompts[0], /2 inconsistencias a resolver/);
+  assert.equal(out.kind, "fix");
+  if (out.kind === "fix") assert.deepEqual(out.changes.map((c) => c.stage), ["backend"]);
 });

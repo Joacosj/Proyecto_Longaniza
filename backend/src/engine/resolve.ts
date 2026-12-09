@@ -94,8 +94,21 @@ export function targetStage(inc: Inconsistency): StageKind | undefined {
 }
 
 /** Etapas que el resolvedor puede cambiar: las involucradas, sin la definición, con contenido. */
-export function editableStages(context: ProjectContext, inc: Inconsistency): LaterStage[] {
-  return LATER_STAGES.filter((s) => inc.stages.includes(s) && context.stages[s]);
+export function editableStages(
+  context: ProjectContext,
+  incs: Inconsistency | Inconsistency[],
+): LaterStage[] {
+  const list = Array.isArray(incs) ? incs : [incs];
+  return LATER_STAGES.filter((s) => list.some((i) => i.stages.includes(s)) && context.stages[s]);
+}
+
+/**
+ * Etapa a la que pertenece una inconsistencia para agruparlas: la más temprana involucrada sin
+ * contar la definición (donde suele estar el origen: un endpoint que falta va en Backend). Las
+ * que solo involucran la definición quedan en "definition".
+ */
+export function groupStage(inc: Inconsistency): StageKind {
+  return STAGE_ORDER.find((s) => s !== "definition" && inc.stages.includes(s)) ?? "definition";
 }
 
 /**
@@ -104,16 +117,22 @@ export function editableStages(context: ProjectContext, inc: Inconsistency): Lat
  */
 export function checkResolution(
   context: ProjectContext,
-  inc: Inconsistency,
+  incs: Inconsistency | Inconsistency[],
   changes: { stage: LaterStage; artifact: unknown }[],
   catalog: readonly ArchitectureTemplate[] = ARCHITECTURES,
 ): { reason: string | null; after: Inconsistency[] } {
+  const list = Array.isArray(incs) ? incs : [incs];
   const before = new Set(checkConsistency(context, catalog).map(keyOf));
   const stages = { ...context.stages };
   for (const ch of changes) (stages as Record<string, unknown>)[ch.stage] = ch.artifact;
   const after = checkConsistency({ ...context, stages }, catalog);
-  if (after.some((i) => keyOf(i) === keyOf(inc))) {
-    return { reason: `la inconsistencia sigue presente: ${inc.description}`, after };
+  const afterKeys = new Set(after.map(keyOf));
+  const still = list.filter((inc) => afterKeys.has(keyOf(inc)));
+  if (still.length) {
+    return {
+      reason: `la inconsistencia sigue presente: ${still.map((i) => i.description).join(" ")}`,
+      after,
+    };
   }
   const fresh = after.filter((i) => !before.has(keyOf(i)));
   if (fresh.length) {
@@ -193,8 +212,8 @@ export function applyEdits(
 
 const RESOLVE_RULES = `
 ## Tarea: resolver una inconsistencia
-No generes etapas desde cero. Recibes las etapas actuales y una inconsistencia. Haz el cambio
-MÍNIMO para resolverla, en las etapas que haga falta (puede ser más de una: por ejemplo, un
+No generes etapas desde cero. Recibes las etapas actuales y una o varias inconsistencias. Haz el
+cambio MÍNIMO para resolverlas TODAS a la vez, en las etapas que haga falta (puede ser más de una: por ejemplo, un
 endpoint nuevo en el backend y el botón que lo usa en una pantalla del frontend).
 - Solo puedes cambiar las etapas marcadas como "puedes cambiar". Las demás son de referencia.
 - No reescribas etapas completas: responde con ediciones puntuales.
@@ -222,15 +241,32 @@ endpoint nuevo en el backend y el botón que lo usa en una pantalla del frontend
   { "action": "manual", "stage": "definition", "explanation": "qué habría que decidir y por qué" }
 `.trim();
 
-export async function resolveInconsistency(
+export function resolveInconsistency(
   complete: JsonCompleter,
   input: { context: ProjectContext; inconsistency: Inconsistency },
   catalog: readonly ArchitectureTemplate[] = ARCHITECTURES,
 ): Promise<ResolveResult> {
-  const { context, inconsistency: inc } = input;
-  const editable = editableStages(context, inc);
+  return resolveInconsistencies(
+    complete,
+    { context: input.context, inconsistencies: [input.inconsistency] },
+    catalog,
+  );
+}
+
+/**
+ * Resuelve varias inconsistencias en una sola corrección (por ejemplo, todas las de una etapa).
+ * Solo se acepta si TODAS desaparecen y no aparece ninguna nueva.
+ */
+export async function resolveInconsistencies(
+  complete: JsonCompleter,
+  input: { context: ProjectContext; inconsistencies: Inconsistency[] },
+  catalog: readonly ArchitectureTemplate[] = ARCHITECTURES,
+): Promise<ResolveResult> {
+  const { context, inconsistencies: incs } = input;
+  const inc = incs[0];
+  const editable = editableStages(context, incs);
   if (editable.length === 0) {
-    const onlyDefinition = inc.stages.every((s) => s === "definition");
+    const onlyDefinition = incs.every((i) => i.stages.every((s) => s === "definition"));
     return {
       kind: "manual",
       stage: onlyDefinition ? "definition" : targetStage(inc) ?? null,
@@ -244,8 +280,14 @@ export async function resolveInconsistency(
   const lines = [
     `# Proyecto: ${context.projectName}`,
     "",
-    "## Inconsistencia a resolver",
-    `[${inc.severity}] ${inc.description} (etapas: ${inc.stages.join(", ")})`,
+    incs.length === 1
+      ? "## Inconsistencia a resolver"
+      : `## ${incs.length} inconsistencias a resolver en esta misma corrección (todas)`,
+    ...incs.map((i, n) =>
+      `${incs.length > 1 ? `${n + 1}. ` : ""}[${i.severity}] ${i.description} (etapas: ${
+        i.stages.join(", ")
+      })`
+    ),
   ];
   for (const s of LATER_STAGES) {
     const a = context.stages[s];
@@ -290,7 +332,9 @@ export async function resolveInconsistency(
       if (!Array.isArray(o.edits) || o.edits.length === 0) {
         throw new Error("edits debe ser una lista con al menos una edición");
       }
-      if (o.edits.length > 30) throw new Error("demasiadas ediciones: el cambio debe ser mínimo");
+      if (o.edits.length > 20 + 10 * incs.length) {
+        throw new Error("demasiadas ediciones: el cambio debe ser mínimo");
+      }
       const edits = o.edits.map((e, i) => parseEdit(e, `edits[${i}]`, editable));
       const changed = applyEdits(context, edits);
       if (changed.size === 0) throw new Error("las ediciones no cambian ninguna etapa");
@@ -299,7 +343,7 @@ export async function resolveInconsistency(
         const a = changed.get(s);
         if (a) changes.push({ stage: s, artifact: PARSERS[s](a, s) });
       }
-      const { reason } = checkResolution(context, inc, changes, catalog);
+      const { reason } = checkResolution(context, incs, changes, catalog);
       if (reason) throw new Error(reason);
       return { kind: "fix", changes, summary: str(o.summary, "summary") };
     },
