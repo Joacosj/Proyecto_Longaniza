@@ -13,7 +13,12 @@ import { registerReviewRoutes } from "./review.ts";
 import { registerStageRoutes, type StageDeps } from "./stages.ts";
 
 export const MAX_NAME = 120;
-export const MAX_IDEA = 10_000;
+/**
+ * Largo máximo de la idea inicial. Alcanza para pegar o cargar una especificación completa en
+ * Markdown (la del caso de salud familiar tiene ~100.000 caracteres): la IA recibe la idea en
+ * cada llamada, y los modelos actuales aceptan ese tamaño sin problema.
+ */
+export const MAX_IDEA = 150_000;
 
 export function projectRoutes(deps: StageDeps) {
   const r = new Hono<ProjectEnv>();

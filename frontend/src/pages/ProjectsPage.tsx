@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { client } from "../api";
+import { fmt, IDEA_FILE_ACCEPT, MAX_IDEA, readIdeaFile } from "../ideaFile";
 import { navigate, paths } from "../router";
 import { STAGE_LABEL, STAGE_ORDER } from "../types";
 import type { Project } from "../types";
@@ -113,6 +114,21 @@ function NewProject({ onCancel }: { onCancel: () => void }) {
   const [idea, setIdea] = useState("");
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  async function loadFile(file: File | undefined) {
+    if (!file) return;
+    const result = await readIdeaFile(file);
+    if (!result.ok) {
+      setError(new Error(result.error));
+      return;
+    }
+    setError(null);
+    setIdea(result.text);
+    if (!name.trim() && result.title) setName(result.title);
+    setLoaded(file.name);
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -138,13 +154,45 @@ function NewProject({ onCancel }: { onCancel: () => void }) {
         Idea inicial
         <textarea
           required
-          rows={5}
-          maxLength={10000}
-          placeholder="Cuéntala como se la contarías a un colega: qué problema resuelve y para quién."
+          rows={idea.length > 2000 ? 12 : 5}
+          maxLength={MAX_IDEA}
+          placeholder="Cuéntala como se la contarías a un colega: qué problema resuelve y para quién. También puedes cargar un .md o .txt que ya tengas escrito."
           value={idea}
-          onChange={(e) => setIdea(e.target.value)}
+          className={dragging ? "is-dropping" : undefined}
+          onChange={(e) => {
+            setIdea(e.target.value);
+            setLoaded(null);
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            loadFile(e.dataTransfer.files[0]);
+          }}
         />
       </label>
+      <div className="idea-file row">
+        <label className="button">
+          Cargar desde archivo (.md o .txt)
+          <input
+            type="file"
+            accept={IDEA_FILE_ACCEPT}
+            className="sr-only"
+            onChange={(e) => {
+              loadFile(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+        </label>
+        <span className="muted small" aria-live="polite">
+          {loaded ? `Cargado: ${loaded} · ` : ""}
+          {fmt(idea.length)} / {fmt(MAX_IDEA)} caracteres
+        </span>
+      </div>
       <div className="row">
         <button type="submit" className="primary" disabled={busy}>
           {busy ? "Creando…" : "Crear proyecto"}

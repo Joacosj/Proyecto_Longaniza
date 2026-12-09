@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from "react";
+import { MAX_IDEA } from "../ideaFile";
 import { client } from "../api";
 import { useAuth } from "../auth";
 import { navigate, paths } from "../router";
@@ -195,7 +196,7 @@ function ProjectSettings({ project, onSaved }: { project: Project; onSaved: () =
       </label>
       <label>
         Idea inicial
-        <textarea required rows={4} value={idea} onChange={(e) => setIdea(e.target.value)} />
+        <textarea required rows={idea.length > 2000 ? 12 : 4} maxLength={MAX_IDEA} value={idea} onChange={(e) => setIdea(e.target.value)} />
       </label>
       <div className="row">
         <button type="submit">Guardar cambios</button>
