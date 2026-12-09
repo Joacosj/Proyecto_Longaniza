@@ -74,9 +74,9 @@ export interface Engine {
   }): Promise<{ artifact: ArtifactByStage[K]; questions: NewQuestion[] }>;
 
   /**
-   * Propone un cambio mínimo en la etapa más tardía involucrada para cerrar una inconsistencia.
-   * Solo devuelve "fix" si el validador confirma que se cierra sin abrir otras; si el arreglo
-   * exige cambiar una etapa anterior, devuelve "manual" con la explicación.
+   * Propone el cambio mínimo para cerrar una inconsistencia, en una o varias etapas (aunque
+   * estén aprobadas). Solo devuelve "fix" si el validador confirma que se cierra sin abrir
+   * otras; si el arreglo exige cambiar la definición del producto, devuelve "manual".
    */
   resolveInconsistency(input: {
     context: ProjectContext;
@@ -84,8 +84,11 @@ export interface Engine {
   }): Promise<
     | {
       kind: "fix";
-      stage: Exclude<GeneratableStage, "definition">;
-      artifact: ArtifactByStage[Exclude<GeneratableStage, "definition">];
+      /** Etapas que cambian (una o varias), cada una con su artefacto completo ya validado. */
+      changes: {
+        stage: Exclude<GeneratableStage, "definition">;
+        artifact: ArtifactByStage[Exclude<GeneratableStage, "definition">];
+      }[];
       summary: string;
     }
     | { kind: "manual"; stage: StageKind | null; explanation: string }

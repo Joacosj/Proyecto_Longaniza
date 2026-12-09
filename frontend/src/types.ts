@@ -182,16 +182,17 @@ export interface StageComponentProps<A = Record<string, unknown>> {
 }
 
 /** Propuesta de "Resolver con IA" para una inconsistencia. */
+/** Cambio propuesto para una etapa al resolver una inconsistencia. */
+export interface ResolutionStage {
+  stage: StageKind;
+  artifact: Record<string, unknown>;
+  baseVersion: number;
+  wasApproved: boolean;
+  changes: string[];
+}
+
 export type Resolution =
-  | {
-    kind: "fix";
-    stage: StageKind;
-    artifact: Record<string, unknown>;
-    summary: string;
-    baseVersion: number;
-    wasApproved: boolean;
-    changes: string[];
-  }
+  | { kind: "fix"; summary: string; stages: ResolutionStage[] }
   | { kind: "manual"; stage: StageKind | null; explanation: string };
 
 export type AgentId =

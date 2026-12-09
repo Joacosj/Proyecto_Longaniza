@@ -307,14 +307,18 @@ function InconsistencyItem(
     setError(null);
     try {
       await client.review.applyResolution(project.id, inc.id, {
-        stage: proposal.stage,
-        version: proposal.baseVersion,
-        artifact: proposal.artifact,
+        changes: proposal.stages.map((s) => ({
+          stage: s.stage,
+          version: s.baseVersion,
+          artifact: s.artifact,
+        })),
         summary: proposal.summary,
       });
+      const names = listOf(proposal.stages.map((s) => STAGE_LABEL[s.stage]));
+      const approved = proposal.stages.some((s) => s.wasApproved);
       await onApplied(
-        `Inconsistencia resuelta en ${STAGE_LABEL[proposal.stage]}` +
-          (proposal.wasApproved ? ". La etapa queda aprobada por ti." : "."),
+        `Inconsistencia corregida en ${names}` +
+          (approved ? ". Lo que estaba aprobado queda aprobado por ti." : "."),
       );
     } catch (err) {
       setError(err);
@@ -332,7 +336,7 @@ function InconsistencyItem(
       {canEdit && !proposal && (
         <div className="row">
           <button type="button" className="primary" onClick={propose} disabled={!!busy}>
-            {busy === "propose" ? "Buscando solución…" : "⚙ Resolver con IA"}
+            {busy === "propose" ? "Buscando la corrección…" : "⚙ Proponer corrección"}
           </button>
           <button type="button" className="link" onClick={onMarkResolved} disabled={!!busy}>
             Marcar como resuelta
@@ -340,36 +344,55 @@ function InconsistencyItem(
         </div>
       )}
       {busy === "propose" && (
-        <p className="thinking" role="status">el Resolvedor está buscando el cambio mínimo que lo resuelve</p>
+        <p className="thinking" role="status">
+          el Resolvedor está buscando el cambio mínimo, en las etapas que haga falta
+        </p>
       )}
       {error ? <Notice onClose={() => setError(null)}>{errorText(error)}</Notice> : null}
 
-      {proposal?.kind === "fix" && (
-        <div className="resolution">
-          <p className="eyebrow">Propuesta para {STAGE_LABEL[proposal.stage]}</p>
-          <p>{proposal.summary}</p>
-          {proposal.changes.length > 0 && (
-            <ul className="resolution-changes">
-              {proposal.changes.map((c) => <li key={c}>{c}</li>)}
-            </ul>
-          )}
-          <p className="muted small">
-            El validador confirmó que esto cierra la inconsistencia sin crear otras. Al aplicar se
-            guarda una versión nueva de {STAGE_LABEL[proposal.stage]}
-            {proposal.wasApproved ? ", que queda aprobada por ti" : ""}, y las etapas siguientes
-            conservan su aprobación.
-          </p>
-          <div className="row">
-            <button type="button" className="primary" onClick={apply} disabled={!!busy}>
-              {busy === "apply" ? "Aplicando…" : "Aplicar"}
-            </button>
-            <button type="button" onClick={() => setProposal(null)} disabled={!!busy}>Descartar</button>
+      {proposal?.kind === "fix" && (() => {
+        const approved = proposal.stages.some((s) => s.wasApproved);
+        const names = listOf(proposal.stages.map((s) => STAGE_LABEL[s.stage]));
+        return (
+          <div className="resolution">
+            <p className="eyebrow">Corrección propuesta · {names}</p>
+            <p>{proposal.summary}</p>
+            {proposal.stages.map((s) => (
+              <div key={s.stage} className="resolution-stage">
+                <p className="resolution-stage-head">
+                  <strong>{STAGE_LABEL[s.stage]}</strong>
+                  {s.wasApproved && <span className="chip">aprobada · queda aprobada por ti</span>}
+                </p>
+                {s.changes.length > 0 && (
+                  <ul className="resolution-changes">
+                    {s.changes.map((c) => <li key={c}>{c}</li>)}
+                  </ul>
+                )}
+              </div>
+            ))}
+            <p className="muted small">
+              El validador confirmó que esto cierra la inconsistencia sin crear otras. Al aplicar se
+              guarda una versión nueva de {names}; las demás etapas no cambian ni pierden su
+              aprobación. Puedes volver atrás desde el historial de versiones de cada etapa.
+            </p>
+            <div className="row">
+              <button type="button" className="primary" onClick={apply} disabled={!!busy}>
+                {busy === "apply" ? "Aplicando…" : approved ? "Aplicar y aprobar" : "Aplicar"}
+              </button>
+              <button type="button" onClick={() => setProposal(null)} disabled={!!busy}>
+                Descartar
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
       {proposal?.kind === "manual" && (
         <div className="resolution is-manual">
-          <p className="eyebrow">Hay que decidirlo en otra etapa</p>
+          <p className="eyebrow">
+            {proposal.stage === "definition"
+              ? "Hay que decidirlo en la definición"
+              : "No se puede corregir automáticamente"}
+          </p>
           <p>{proposal.explanation}</p>
           <div className="row">
             {proposal.stage && proposal.stage !== "review" && (
@@ -383,4 +406,9 @@ function InconsistencyItem(
       )}
     </li>
   );
+}
+
+/** "A", "A y B", "A, B y C". */
+function listOf(items: string[]): string {
+  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} y ${items.at(-1)}`;
 }

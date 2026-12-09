@@ -11,9 +11,15 @@ import { inconsistenciesRepo } from "../repositories/inconsistencies.ts";
 import { questionsRepo } from "../repositories/questions.ts";
 import { stagesRepo } from "../repositories/stages.ts";
 import { inTransaction } from "../repositories/tx.ts";
-import { describeChanges } from "../engine/resolve.ts";
+import {
+  checkResolution,
+  describeChanges,
+  isLaterStage,
+  LATER_STAGES,
+  type LaterStage,
+  PARSERS,
+} from "../engine/resolve.ts";
 import { runAgent } from "../agents/tracker.ts";
-import type { Inconsistency as Found } from "../engine/types.ts";
 import type { StageDeps } from "./stages.ts";
 
 /** Las etapas con contenido; `review` no se aprueba para generar documentos. */
@@ -119,7 +125,7 @@ export function registerReviewRoutes(r: Hono<ProjectEnv>, deps: StageDeps) {
   });
 
   // ---------------------------------------------------------------- Resolver con IA
-  // 1) La IA propone un cambio mínimo en la etapa más tardía involucrada (no se guarda nada).
+  // 1) La IA propone ediciones en una o varias etapas involucradas (no se guarda nada).
   r.post(
     "/:id/inconsistencies/:incId/resolution",
     requireProjectRole(deps, "editor"),
@@ -133,27 +139,32 @@ export function registerReviewRoutes(r: Hono<ProjectEnv>, deps: StageDeps) {
           agent: "resolvedor",
           task: "Buscando cómo resolver una inconsistencia",
           userName: c.get("user").name,
+          target: `resolve:${inc.id}`,
         },
         () => deps.engine.resolveInconsistency({ context, inconsistency: inc }),
       );
       if (result.kind === "manual") return c.json({ resolution: result });
 
-      const stage = await stagesRepo(deps.sql).get(projectId, result.stage);
-      if (!stage) throw new ApiError("NOT_FOUND", "Etapa inexistente");
-      return c.json({
-        resolution: {
-          ...result,
+      const repo = stagesRepo(deps.sql);
+      const stages = [];
+      for (const ch of result.changes) {
+        const stage = await repo.get(projectId, ch.stage);
+        if (!stage) throw new ApiError("NOT_FOUND", "Etapa inexistente");
+        stages.push({
+          stage: ch.stage,
+          artifact: ch.artifact,
           baseVersion: stage.version,
           wasApproved: stage.status === "approved",
-          changes: describeChanges(stage.artifact, result.artifact),
-        },
-      });
+          changes: describeChanges(stage.artifact, ch.artifact),
+        });
+      }
+      return c.json({ resolution: { kind: "fix", summary: result.summary, stages } });
     },
   );
 
-  // 2) El usuario revisó el cambio y lo aplica. Se guarda como versión nueva; si la etapa estaba
-  //    aprobada, el clic del usuario cuenta como su aprobación y las etapas siguientes conservan
-  //    la suya, porque se verifica que el cambio no les crea inconsistencias.
+  // 2) El usuario revisó los cambios y los aplica. Cada etapa cambiada se guarda como versión
+  //    nueva; las que estaban aprobadas quedan aprobadas por este clic. Las etapas que no se
+  //    tocan conservan su estado, porque se verifica que el cambio no crea inconsistencias.
   r.post(
     "/:id/inconsistencies/:incId/resolution/apply",
     requireProjectRole(deps, "editor"),
@@ -162,68 +173,87 @@ export function registerReviewRoutes(r: Hono<ProjectEnv>, deps: StageDeps) {
       const userId = c.get("user").id;
       const body = await readJsonObject(c);
       const v = new Validator(body);
-      const kind = typeof body.stage === "string" ? body.stage as StageKind : undefined;
-      if (!kind || !(CONTENT_STAGES as StageKind[]).includes(kind) || kind === "definition") {
-        v.fail("stage", "Etapa inválida");
-      }
-      if (!Number.isInteger(body.version)) v.fail("version", "Debe ser un entero");
-      if (
-        typeof body.artifact !== "object" || body.artifact === null || Array.isArray(body.artifact)
-      ) {
-        v.fail("artifact", "Debe ser un objeto JSON");
-      }
       const summary = typeof body.summary === "string" ? body.summary.slice(0, 500) : "";
+      const raw = Array.isArray(body.changes) ? body.changes : [];
+      if (raw.length === 0 || raw.length > LATER_STAGES.length) {
+        v.fail("changes", "Debe traer entre 1 y 4 etapas");
+      }
+      const changes: { stage: LaterStage; version: number; artifact: unknown }[] = [];
+      for (const [i, ch] of raw.entries()) {
+        const o = (ch ?? {}) as Record<string, unknown>;
+        if (!isLaterStage(o.stage)) v.fail(`changes[${i}].stage`, "Etapa inválida");
+        else if (changes.some((x) => x.stage === o.stage)) {
+          v.fail(`changes[${i}].stage`, "Etapa repetida");
+        }
+        if (!Number.isInteger(o.version)) v.fail(`changes[${i}].version`, "Debe ser un entero");
+        if (typeof o.artifact !== "object" || o.artifact === null || Array.isArray(o.artifact)) {
+          v.fail(`changes[${i}].artifact`, "Debe ser un objeto JSON");
+        }
+        if (isLaterStage(o.stage)) {
+          changes.push({ stage: o.stage, version: o.version as number, artifact: o.artifact });
+        }
+      }
       v.done();
+
+      // El servidor vuelve a validar todo: no se confía en lo que manda el navegador.
+      for (const ch of changes) {
+        try {
+          ch.artifact = PARSERS[ch.stage](ch.artifact, ch.stage);
+        } catch (e) {
+          throw new ApiError(
+            "VALIDATION_ERROR",
+            `La etapa ${ch.stage} no es válida: ${(e as Error).message}`,
+          );
+        }
+      }
 
       const out = await inTransaction(deps.sql, async (tx) => {
         const inc = await findOpenInconsistency(tx, projectId, c.req.param("incId"));
         const stages = stagesRepo(tx);
-        const stage = await stages.get(projectId, kind!);
-        if (!stage) throw new ApiError("NOT_FOUND", "Etapa inexistente");
-        if (stage.version !== body.version) {
-          throw new ApiError("CONFLICT", "La etapa cambió desde la propuesta: vuelve a resolver", {
-            currentVersion: stage.version,
-          });
+        const current = new Map<LaterStage, NonNullable<Awaited<ReturnType<typeof stages.get>>>>();
+        for (const ch of changes) {
+          const stage = await stages.get(projectId, ch.stage);
+          if (!stage) throw new ApiError("NOT_FOUND", "Etapa inexistente");
+          if (stage.version !== ch.version) {
+            throw new ApiError(
+              "CONFLICT",
+              `La etapa ${ch.stage} cambió desde la propuesta: vuelve a pedir la corrección`,
+              { stage: ch.stage, currentVersion: stage.version },
+            );
+          }
+          current.set(ch.stage, stage);
         }
 
-        // El servidor vuelve a validar: no se confía en lo que manda el navegador.
         const context = await buildProjectContext(tx, projectId);
-        const keyOf = (i: Found) =>
-          `${i.severity}|${[...i.stages].sort().join(",")}|${i.description}`;
-        const before = new Set(deps.engine.checkConsistency(context).map(keyOf));
-        const after = deps.engine.checkConsistency({
-          ...context,
-          stages: { ...context.stages, [kind!]: body.artifact },
-        });
-        if (after.some((i) => keyOf(i) === keyOf(inc))) {
-          throw new ApiError("CONFLICT", "El cambio no resuelve la inconsistencia");
-        }
-        const fresh = after.filter((i) => !before.has(keyOf(i)));
-        if (fresh.length) {
-          throw new ApiError("CONFLICT", "El cambio crea inconsistencias nuevas", {
-            inconsistencies: fresh.map((i) => i.description),
-          });
+        const { reason, after } = checkResolution(context, inc, changes);
+        if (reason) {
+          throw new ApiError("CONFLICT", `El cambio no se puede aplicar: ${reason}`);
         }
 
-        const wasApproved = stage.status === "approved";
-        const saved = await stages.saveArtifact({
-          stageId: stage.id,
-          expectedVersion: stage.version,
-          artifact: body.artifact,
-          userId,
-        });
-        if (!saved) throw new ApiError("CONFLICT", "Otra persona modificó esta etapa");
-        await stages.addVersion({
-          stageId: stage.id,
-          version: saved.version,
-          artifact: body.artifact,
-          source: "ai",
-          userId,
-        });
-        let version = saved.version;
-        if (wasApproved) {
-          version =
-            (await stages.approve({ stageId: stage.id, expectedVersion: version, userId }))!;
+        const saved: { stage: LaterStage; version: number; approved: boolean }[] = [];
+        for (const ch of changes) {
+          const stage = current.get(ch.stage)!;
+          const wasApproved = stage.status === "approved";
+          const s = await stages.saveArtifact({
+            stageId: stage.id,
+            expectedVersion: stage.version,
+            artifact: ch.artifact,
+            userId,
+          });
+          if (!s) throw new ApiError("CONFLICT", `Otra persona modificó la etapa ${ch.stage}`);
+          await stages.addVersion({
+            stageId: stage.id,
+            version: s.version,
+            artifact: ch.artifact,
+            source: "ai",
+            userId,
+          });
+          let version = s.version;
+          if (wasApproved) {
+            version =
+              (await stages.approve({ stageId: stage.id, expectedVersion: version, userId }))!;
+          }
+          saved.push({ stage: ch.stage, version, approved: wasApproved });
         }
         await stages.syncProjectProgress(projectId);
         const synced = await inconsistenciesRepo(tx).sync(projectId, after);
@@ -234,22 +264,27 @@ export function registerReviewRoutes(r: Hono<ProjectEnv>, deps: StageDeps) {
           userId,
           action: "inconsistency.ai_resolved",
           entityType: "stage",
-          entityId: kind!,
+          entityId: saved.map((x) => x.stage).join(","),
           detail: {
             agent: "resolvedor",
-            version,
-            approved: wasApproved,
+            stages: saved,
             inconsistency: inc.description,
             summary,
             ...synced,
           },
         });
-        return { stage: (await stages.get(projectId, kind!))!, ...synced };
+        const fresh = await Promise.all(saved.map((x) => stages.get(projectId, x.stage)));
+        return {
+          stages: fresh.map((st) => {
+            const { id: _id, ...rest } = st!;
+            return rest;
+          }),
+          ...synced,
+        };
       });
 
-      const { id: _id, ...stage } = out.stage;
       return c.json({
-        stage,
+        stages: out.stages,
         autoResolved: out.autoResolved,
         inconsistencies: await inconsistenciesRepo(deps.sql).list(projectId, "open"),
       });

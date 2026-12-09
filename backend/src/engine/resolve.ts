@@ -1,12 +1,17 @@
 /**
- * "Resolver con IA": propone un cambio mínimo en UNA etapa para cerrar una inconsistencia.
+ * "Resolver con IA": propone el cambio mínimo para cerrar una inconsistencia, en una o varias
+ * etapas a la vez (por ejemplo, agregar un endpoint en el backend y su botón en una pantalla).
  *
  * Reglas:
- * - Se modifica solo la etapa más tardía involucrada (la que depende de las otras). Las etapas
- *   anteriores ya aprobadas no se tocan: si el arreglo exige cambiarlas, se explica y el equipo
- *   decide (resultado "manual").
- * - La IA propone; el código decide. Una propuesta solo se acepta si la inconsistencia
- *   desaparece y no aparece ninguna nueva (`checkResolution`).
+ * - Puede cambiar cualquier etapa involucrada con contenido, aunque ya esté aprobada: la
+ *   corrección solo se guarda cuando el usuario la revisa y la aplica.
+ * - La definición del producto no se cambia aquí: decisiones de producto se toman conversando
+ *   en la etapa 1 (resultado "manual").
+ * - La IA no reescribe etapas completas: devuelve ediciones puntuales (agregar o reemplazar un
+ *   endpoint, una tabla o una pantalla; quitar uno; cambiar un campo). Así la respuesta es
+ *   corta aunque el proyecto sea grande y no se toca nada más.
+ * - La IA propone; el código decide. Una propuesta solo se acepta si cada etapa cambiada sigue
+ *   siendo válida, la inconsistencia desaparece y no aparece ninguna nueva (`checkResolution`).
  */
 import {
   type ArchitectureTemplate,
@@ -29,45 +34,84 @@ import {
   str,
 } from "./validate.ts";
 
-type LaterStage = Exclude<GeneratableStage, "definition">;
+export type LaterStage = Exclude<GeneratableStage, "definition">;
 
-const PARSERS: { [K in LaterStage]: (v: unknown, path: string) => ArtifactByStage[K] } = {
+export const PARSERS: { [K in LaterStage]: (v: unknown, path: string) => ArtifactByStage[K] } = {
   database: parseDatabaseArtifact,
   backend: parseBackendArtifact,
   frontend: parseFrontendArtifact,
   architecture: parseArchitectureArtifact,
 };
 
-const LATER: readonly LaterStage[] = ["database", "backend", "frontend", "architecture"];
+export const LATER_STAGES: readonly LaterStage[] = [
+  "database",
+  "backend",
+  "frontend",
+  "architecture",
+];
+
+export const isLaterStage = (k: unknown): k is LaterStage =>
+  typeof k === "string" && (LATER_STAGES as readonly string[]).includes(k);
+
+/** Colección principal de cada etapa y el campo que identifica a sus elementos. */
+const COLLECTION: Partial<Record<LaterStage, { field: string; key: string; label: string }>> = {
+  database: { field: "entities", key: "name", label: "tabla" },
+  backend: { field: "endpoints", key: "id", label: "endpoint" },
+  frontend: { field: "screens", key: "id", label: "pantalla" },
+};
+
+/** Campos de primer nivel que se pueden reemplazar con "set", por etapa. */
+const SETTABLE: Record<LaterStage, string[]> = {
+  database: ["entities", "relationships"],
+  backend: ["overview", "auth", "endpoints"],
+  frontend: ["screens", "navigation", "featuresWithoutScreen", "entryScreenId"],
+  architecture: [
+    "selectedKey",
+    "justification",
+    "discarded",
+    "stack",
+    "deployment",
+    "observability",
+    "auth",
+  ],
+};
+
+export interface StageChange {
+  stage: LaterStage;
+  artifact: ArtifactByStage[LaterStage];
+}
 
 export type ResolveResult =
-  | { kind: "fix"; stage: LaterStage; artifact: ArtifactByStage[LaterStage]; summary: string }
+  | { kind: "fix"; changes: StageChange[]; summary: string }
   | { kind: "manual"; stage: StageKind | null; explanation: string };
 
 const keyOf = (i: Inconsistency) =>
   `${i.severity}|${[...i.stages].sort().join(",")}|${i.description}`;
 
-/** La etapa más tardía de las involucradas: es la única que el resolver puede cambiar. */
+/** La etapa más tardía de las involucradas (se usa para mensajes y orden). */
 export function targetStage(inc: Inconsistency): StageKind | undefined {
   return [...inc.stages].sort((a, b) => STAGE_ORDER.indexOf(b) - STAGE_ORDER.indexOf(a))[0];
 }
 
+/** Etapas que el resolvedor puede cambiar: las involucradas, sin la definición, con contenido. */
+export function editableStages(context: ProjectContext, inc: Inconsistency): LaterStage[] {
+  return LATER_STAGES.filter((s) => inc.stages.includes(s) && context.stages[s]);
+}
+
 /**
- * ¿Reemplazar la etapa `stage` por `artifact` cierra `inc` sin abrir otras? Devuelve el motivo
- * del rechazo, o null si se acepta. También lo usa la ruta que aplica el cambio.
+ * ¿Reemplazar las etapas indicadas cierra `inc` sin abrir otras? Devuelve el motivo del
+ * rechazo, o null si se acepta. También lo usa la ruta que aplica el cambio.
  */
 export function checkResolution(
   context: ProjectContext,
   inc: Inconsistency,
-  stage: LaterStage,
-  artifact: unknown,
+  changes: { stage: LaterStage; artifact: unknown }[],
   catalog: readonly ArchitectureTemplate[] = ARCHITECTURES,
 ): { reason: string | null; after: Inconsistency[] } {
   const before = new Set(checkConsistency(context, catalog).map(keyOf));
-  const after = checkConsistency(
-    { ...context, stages: { ...context.stages, [stage]: artifact } },
-    catalog,
-  );
+  const stages = { ...context.stages };
+  for (const ch of changes) (stages as Record<string, unknown>)[ch.stage] = ch.artifact;
+  const after = checkConsistency({ ...context, stages }, catalog);
   if (after.some((i) => keyOf(i) === keyOf(inc))) {
     return { reason: `la inconsistencia sigue presente: ${inc.description}`, after };
   }
@@ -81,17 +125,101 @@ export function checkResolution(
   return { reason: null, after };
 }
 
+type Edit =
+  | { stage: LaterStage; op: "upsert"; item: Record<string, unknown> }
+  | { stage: LaterStage; op: "remove"; id: string }
+  | { stage: LaterStage; op: "set"; field: string; value: unknown };
+
+/** Lee y valida la forma de una edición (no su contenido: eso lo hace el parser de la etapa). */
+function parseEdit(v: unknown, path: string, allowed: readonly LaterStage[]): Edit {
+  const o = obj(v, path);
+  const stage = oneOf(o.stage, `${path}.stage`, allowed);
+  const op = oneOf(o.op, `${path}.op`, ["upsert", "remove", "set"] as const);
+  const coll = COLLECTION[stage];
+  if (op === "upsert" || op === "remove") {
+    if (!coll) {
+      throw new Error(`${path}: en ${stage} no hay elementos con id; usa op "set" con un campo`);
+    }
+    if (op === "remove") return { stage, op, id: str(o.id, `${path}.id`) };
+    const item = obj(o.item, `${path}.item`);
+    str(item[coll.key], `${path}.item.${coll.key}`);
+    return { stage, op, item };
+  }
+  const field = oneOf(o.field, `${path}.field`, SETTABLE[stage]);
+  if (!("value" in o)) throw new Error(`${path}.value es obligatorio`);
+  return { stage, op, field, value: o.value };
+}
+
+/** Aplica las ediciones sobre una copia de cada etapa; devuelve solo las etapas que cambian. */
+export function applyEdits(
+  context: ProjectContext,
+  edits: Edit[],
+): Map<LaterStage, Record<string, unknown>> {
+  const out = new Map<LaterStage, Record<string, unknown>>();
+  const current = (s: LaterStage) => {
+    if (!out.has(s)) {
+      out.set(s, structuredClone(context.stages[s]) as unknown as Record<string, unknown>);
+    }
+    return out.get(s)!;
+  };
+  for (const [i, e] of edits.entries()) {
+    const a = current(e.stage);
+    if (e.op === "set") {
+      a[e.field] = e.value;
+      continue;
+    }
+    const coll = COLLECTION[e.stage]!;
+    const list = Array.isArray(a[coll.field])
+      ? [...a[coll.field] as Record<string, unknown>[]]
+      : [];
+    if (e.op === "remove") {
+      const at = list.findIndex((x) => x?.[coll.key] === e.id);
+      if (at < 0) throw new Error(`edits[${i}]: no existe ${coll.label} ${e.id} en ${e.stage}`);
+      list.splice(at, 1);
+    } else {
+      const id = e.item[coll.key];
+      const at = list.findIndex((x) => x?.[coll.key] === id);
+      if (at >= 0) list[at] = e.item;
+      else list.push(e.item);
+    }
+    a[coll.field] = list;
+  }
+  // Una etapa "editada" que quedó igual no cuenta como cambio.
+  for (const [s, a] of out) {
+    if (canonical(a) === canonical(context.stages[s])) out.delete(s);
+  }
+  return out;
+}
+
 const RESOLVE_RULES = `
 ## Tarea: resolver una inconsistencia
-No generes la etapa desde cero. Recibes la versión actual de la etapa y una inconsistencia que
-la involucra. Haz el cambio MÍNIMO para resolverla:
-- Conserva todo lo demás tal cual: mismos ids, nombres, textos y orden.
-- No agregues funcionalidades nuevas ni toques nada no relacionado.
-- Si se puede resolver en esta etapa, responde:
-  { "action": "fix", "summary": "qué cambiaste, en una o dos frases", "artifact": { …etapa completa… } }
-- Si resolverla exige cambiar una etapa ANTERIOR (por ejemplo, agregar una tabla o un endpoint
-  que no existe), no la cambies; responde:
-  { "action": "manual", "stage": "<etapa que habría que cambiar>", "explanation": "qué habría que cambiar y por qué" }
+No generes etapas desde cero. Recibes las etapas actuales y una inconsistencia. Haz el cambio
+MÍNIMO para resolverla, en las etapas que haga falta (puede ser más de una: por ejemplo, un
+endpoint nuevo en el backend y el botón que lo usa en una pantalla del frontend).
+- Solo puedes cambiar las etapas marcadas como "puedes cambiar". Las demás son de referencia.
+- No reescribas etapas completas: responde con ediciones puntuales.
+  - "upsert": agrega un elemento nuevo o reemplaza uno existente con el mismo identificador.
+    Envía el elemento COMPLETO, con todos sus campos, en el mismo formato de la etapa:
+    database → una tabla de "entities" (se identifica por "name");
+    backend → un endpoint de "endpoints" (se identifica por "id"; para uno nuevo usa el
+    siguiente número libre);
+    frontend → una pantalla de "screens" (se identifica por "id"; para cambiar una acción,
+    reenvía la pantalla completa con la acción agregada).
+  - "remove": quita un elemento por su identificador.
+  - "set": reemplaza un campo de primer nivel completo (por ejemplo "relationships" o
+    "navigation"), con su valor completo.
+- Conserva todo lo demás tal cual: mismos ids, nombres y textos. No agregues funcionalidades
+  fuera de lo necesario para resolver esta inconsistencia.
+- Mantén la coherencia entre etapas: un endpoint nuevo solo usa tablas que existen (o que
+  agregas en la misma respuesta) y roles de la definición; una acción de pantalla solo llama a
+  endpoints que existen (o que agregas en la misma respuesta).
+- Responde:
+  { "action": "fix", "summary": "qué cambiaste y en qué etapas, en una o dos frases",
+    "edits": [ { "stage": "backend", "op": "upsert", "item": { …endpoint completo… } },
+               { "stage": "frontend", "op": "upsert", "item": { …pantalla completa… } } ] }
+- Si resolverla exige cambiar la DEFINICIÓN del producto (roles, reglas o requisitos nuevos),
+  no la cambies; responde:
+  { "action": "manual", "stage": "definition", "explanation": "qué habría que decidir y por qué" }
 `.trim();
 
 export async function resolveInconsistency(
@@ -100,22 +228,16 @@ export async function resolveInconsistency(
   catalog: readonly ArchitectureTemplate[] = ARCHITECTURES,
 ): Promise<ResolveResult> {
   const { context, inconsistency: inc } = input;
-  const stage = targetStage(inc);
-  if (!stage || !(LATER as readonly string[]).includes(stage)) {
+  const editable = editableStages(context, inc);
+  if (editable.length === 0) {
+    const onlyDefinition = inc.stages.every((s) => s === "definition");
     return {
       kind: "manual",
-      stage: stage ?? null,
-      explanation:
-        "Esta inconsistencia está dentro de la definición del producto: corrígela conversando " +
-        "con la IA en la etapa 1 o editándola directamente.",
-    };
-  }
-  const target = stage as LaterStage;
-  if (!context.stages[target]) {
-    return {
-      kind: "manual",
-      stage: target,
-      explanation: `La etapa "${target}" todavía no tiene contenido: genérala primero.`,
+      stage: onlyDefinition ? "definition" : targetStage(inc) ?? null,
+      explanation: onlyDefinition
+        ? "Esta inconsistencia está dentro de la definición del producto: corrígela conversando " +
+          "con la IA en la etapa 1 o editándola directamente."
+        : "Las etapas involucradas todavía no tienen contenido: genéralas primero.",
     };
   }
 
@@ -124,13 +246,12 @@ export async function resolveInconsistency(
     "",
     "## Inconsistencia a resolver",
     `[${inc.severity}] ${inc.description} (etapas: ${inc.stages.join(", ")})`,
-    "",
-    `## Etapa que puedes cambiar: ${target}`,
-    JSON.stringify(context.stages[target]),
   ];
-  for (const s of LATER.filter((s) => s !== target)) {
+  for (const s of LATER_STAGES) {
     const a = context.stages[s];
-    if (a) lines.push("", `## Etapa ${s} (no la cambies)`, JSON.stringify(a));
+    if (!a) continue;
+    const mode = editable.includes(s) ? "puedes cambiar" : "no la cambies";
+    lines.push("", `## Etapa ${s} (${mode})`, JSON.stringify(a));
   }
   if (context.stages.definition) {
     lines.push(
@@ -139,12 +260,20 @@ export async function resolveInconsistency(
       JSON.stringify(context.stages.definition),
     );
   }
-  if (target === "architecture") {
+  if (editable.includes("architecture")) {
     lines.push("", "## Catálogo de arquitecturas base", JSON.stringify(catalog));
   }
 
+  // Formato de cada etapa editable, para que los elementos que envíe cumplan su contrato.
+  const formats = editable.map((s) => `### Formato de la etapa ${s}\n${stageSystemPrompt(s)}`)
+    .join("\n\n");
+
   return await complete({
-    system: `${stageSystemPrompt(target)}\n\n${RESOLVE_RULES}`,
+    // Las reglas del resolvedor van al final: mandan sobre el formato de respuesta de cada etapa.
+    system:
+      `${formats}\n\n${RESOLVE_RULES}\n\nIMPORTANTE: los formatos de etapa de arriba sirven ` +
+      "solo para que cada elemento que envíes cumpla su contrato. NO respondas con la etapa " +
+      "completa ni con { artifact, questions }: responde únicamente con el formato de ediciones.",
     messages: [{ role: "user", content: lines.join("\n") }],
     validate: (v): ResolveResult => {
       const o = obj(v, "respuesta");
@@ -158,12 +287,39 @@ export async function resolveInconsistency(
           explanation: str(o.explanation, "explanation"),
         };
       }
-      const artifact = PARSERS[target](o.artifact, "artifact");
-      const { reason } = checkResolution(context, inc, target, artifact, catalog);
+      if (!Array.isArray(o.edits) || o.edits.length === 0) {
+        throw new Error("edits debe ser una lista con al menos una edición");
+      }
+      if (o.edits.length > 30) throw new Error("demasiadas ediciones: el cambio debe ser mínimo");
+      const edits = o.edits.map((e, i) => parseEdit(e, `edits[${i}]`, editable));
+      const changed = applyEdits(context, edits);
+      if (changed.size === 0) throw new Error("las ediciones no cambian ninguna etapa");
+      const changes: StageChange[] = [];
+      for (const s of LATER_STAGES) {
+        const a = changed.get(s);
+        if (a) changes.push({ stage: s, artifact: PARSERS[s](a, s) });
+      }
+      const { reason } = checkResolution(context, inc, changes, catalog);
       if (reason) throw new Error(reason);
-      return { kind: "fix", stage: target, artifact, summary: str(o.summary, "summary") };
+      return { kind: "fix", changes, summary: str(o.summary, "summary") };
     },
   });
+}
+
+/**
+ * JSON con las claves ordenadas: compara por contenido. PostgreSQL (jsonb) guarda las claves en
+ * otro orden, así que comparar con JSON.stringify directo marcaría cambios que no existen.
+ */
+export function canonical(v: unknown): string {
+  return JSON.stringify(
+    v,
+    (_k, x) =>
+      x && typeof x === "object" && !Array.isArray(x)
+        ? Object.fromEntries(
+          Object.keys(x).sort().map((k) => [k, (x as Record<string, unknown>)[k]]),
+        )
+        : x,
+  );
 }
 
 /** Lista legible de lo que cambia entre dos versiones de una etapa (por id o nombre). */
@@ -176,11 +332,11 @@ export function describeChanges(before: unknown, after: unknown): string[] {
   };
   const out: string[] = [];
   for (const key of new Set([...Object.keys(b), ...Object.keys(a)])) {
-    if (JSON.stringify(b[key]) === JSON.stringify(a[key])) continue;
+    if (canonical(b[key]) === canonical(a[key])) continue;
     const bv = b[key], av = a[key];
     if (Array.isArray(bv) && Array.isArray(av) && [...bv, ...av].every((x) => label(x))) {
-      const bm = new Map(bv.map((x) => [label(x), JSON.stringify(x)]));
-      const am = new Map(av.map((x) => [label(x), JSON.stringify(x)]));
+      const bm = new Map(bv.map((x) => [label(x), canonical(x)]));
+      const am = new Map(av.map((x) => [label(x), canonical(x)]));
       for (const [id, val] of am) {
         if (!bm.has(id)) out.push(`Agrega ${id} en ${key}`);
         else if (bm.get(id) !== val) out.push(`Modifica ${id} en ${key}`);
